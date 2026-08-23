@@ -42,6 +42,8 @@ macOS only. See [What you need](#what-you-need).
 **Contents**
 
 - [Where this came from](#where-this-came-from)
+  - [Verbatim's Send to Flow came first](#verbatims-send-to-flow-came-first)
+  - [EBB got there on CardMirror](#ebb-got-there-on-cardmirror)
 - [What you need](#what-you-need)
 - [How the pieces fit together](#how-the-pieces-fit-together)
 - [Installing](#installing)
@@ -58,22 +60,56 @@ macOS only. See [What you need](#what-you-need).
 
 ## Where this came from
 
-[Shreeram Modi's EBB plugin](https://github.com/shreerammodi/cardmirror-ebb-plugin) got there
-first, and the idea is his: one keystroke drops the extracted blocks, tags, analytics and cites into
-the active EBB sheet at the active cell. It is a genuinely better way to build an analytics file
-than retyping taglines, and after using it the obvious question is why it only works with EBB.
+Two things, in order.
+
+### Verbatim's Send to Flow came first
+
+[Verbatim](https://paperlessdebate.com/verbatim/) has done this for years. Highlight in Word, press a
+key, and the text lands in the active cell of Verbatim Flow — the Excel template — with the cursor
+dropping a row afterwards and a prompt before it overwrites anything. **All three of those behaviours
+are copied here deliberately.** It is the original of this pattern and the reason anyone expects a
+feature like this to exist at all.
+
+What holds it back is Word, not Verbatim. Verbatim is a VBA macro suite living inside Word, and that
+sets a ceiling no amount of good work inside it can raise:
+
+- **A Word document has no structure to read.** It has paragraphs with style names on them. "The
+  tagline" is not something Word knows about — it is a paragraph that happens to carry a style called
+  Tag, and the macro infers the meaning from the style name. The structure is a convention layered on
+  top of formatting, so it is only as reliable as the formatting underneath it. CardMirror's documents
+  have actual typed nodes: a tag *is* a tag, an analytic *is* an analytic. That is why
+  `extractSelection` can hand a plugin "here are the taglines, analytics, undertags and cites in the
+  selection" as data instead of a guess — and it is the entire reason the no-formatting half of this
+  plugin is three lines rather than a pile of style-sniffing.
+- **It sends to its own template, not to your spreadsheet.** Send to Flow targets Verbatim Flow
+  specifically. CardMirror's own reimplementation of that handshake shows the shape of it: look for an
+  open workbook whose name contains "flow", and create new ones from `Debate.xltm`. Entirely correct
+  for the tool it is part of, and it means an ordinary `.xlsx` you built yourself is not a
+  destination. This plugin writes to whatever workbook you last clicked in.
+- **It rides on macros.** A template in Word's startup folder, macros enabled, and Word's COM
+  plumbing underneath — all fine until it isn't, and none of it under your control.
+
+None of that is a criticism of Verbatim, which is free, open source, and set the standard for what
+this software should do. It is a description of what Word gives you to work with.
+
+### EBB got there on CardMirror
+
+[Shreeram Modi's EBB plugin](https://github.com/shreerammodi/cardmirror-ebb-plugin) did it first on
+CardMirror, and did it well: one keystroke drops the extracted blocks, tags, analytics and cites into
+the active EBB sheet at the active cell. After using it the obvious question is why it only works with
+EBB.
 
 The answer is architectural. CardMirror can talk to any local app that registers itself as a "flow"
 app on its `cardmirror-bridge` handshake — drop two small files in a shared directory, listen on a
 loopback port, and a plugin can reach you through `api.flowPost(...)` without ever touching a socket
 or a token. EBB does that for itself, because EBB was built knowing CardMirror exists.
 
-Excel was not, and never will be. So this plugin ships the missing half: a small helper that
-registers as a flow app *on Excel's behalf* and translates the same kind of request into an
-AppleScript write. Same keystroke, same idea, pointed at a plain `.xlsx` instead.
+Excel was not, and never will be. So this plugin ships the missing half: a small helper that registers
+as a flow app *on Excel's behalf* and translates the same kind of request into an AppleScript write.
+Same keystroke, same idea, pointed at a plain `.xlsx` instead.
 
-Nothing here is a fork of the EBB plugin — it talks to a different app by a different mechanism —
-but it would not have occurred to me without it.
+Nothing here is a fork of either one. It is the same idea a third time, aimed at the spreadsheet you
+already have.
 
 ## What you need
 
@@ -549,9 +585,9 @@ All four silent means all four gone.
   and specifically for `extractSelection` and the documented `cardmirror-bridge` handshake. This
   plugin is a couple of hundred lines of glue between two things he chose to expose rather than keep
   private. Without `extractSelection` the "no formatting" half would be a pile of DOM scraping.
-- **[Aaron Hardy](https://paperlessdebate.com/)** — for [Verbatim](https://paperlessdebate.com/verbatim/),
-  whose Flow integration is the original of this pattern: write the active cell's value, advance one
-  row, prompt before overwriting. All three behaviours here are copied from it deliberately.
+- **[Aaron Hardy](https://paperlessdebate.com/)** — for [Verbatim](https://paperlessdebate.com/verbatim/)
+  and its Send to Flow, which is the original of this whole pattern, and for openCaselist besides.
+  Verbatim is free and open source and has carried this activity for years.
 
 Any bugs here are mine, not theirs. Please report issues to this repository rather than to them.
 
