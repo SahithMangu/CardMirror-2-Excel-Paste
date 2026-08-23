@@ -1,0 +1,522 @@
+(() => {
+  'use strict';
+
+  const PLUGIN_ID = 'excel-paste';
+  const BRIDGE_APP = 'excel-bridge';
+
+  // The kinds CardMirror's extractSelection hands back, in document order:
+  // heading containers, then the two things that hang off a card.
+  const ALL_KINDS = ['pocket', 'hat', 'block', 'tag', 'analytic', 'undertag', 'cite'];
+  const KIND_FILTERS = {
+    'Everything selected': null,
+    'Taglines and analytics': ['tag', 'analytic'],
+    'Analytics only': ['analytic'],
+    'Undertags only': ['undertag'],
+    'Cites only': ['cite']
+  };
+  const ADVANCE = {
+    'Down one row': 'down',
+    'Right one column': 'right',
+    'Stay put': 'none'
+  };
+
+  let api = null;
+  // Holding the key down would otherwise queue a write per repeat and march
+  // the active cell down the sheet.
+  let inFlight = false;
+
+  // ------------------------------------------------------------- settings
+
+  function setting(key, fallback) {
+    try {
+      const v = api && api.settings ? api.settings.get(key) : undefined;
+      return v === undefined ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  const bool = (key, fallback) => setting(key, fallback) !== false;
+  const choice = (key, map, fallback) => {
+    const v = setting(key, null);
+    return v != null && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : map[fallback];
+  };
+
+  function toast(msg) {
+    try {
+      if (api && api.showToast) {
+        api.showToast(String(msg));
+        return;
+      }
+    } catch (_) {}
+    console.log('[Excel Paste]', msg);
+  }
+
+  // ------------------------------------------------------------- dialogs
+
+  const OVERLAY_ID = 'excel-paste-overlay';
+
+  function closeOverlay() {
+    const old = document.getElementById(OVERLAY_ID);
+    if (old) old.remove();
+  }
+
+  function buildOverlay() {
+    closeOverlay();
+    const overlay = document.createElement('div');
+    overlay.id = OVERLAY_ID;
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.32);display:flex;' +
+      'align-items:center;justify-content:center';
+    const dialog = document.createElement('div');
+    dialog.style.cssText =
+      'width:min(460px,calc(100vw - 32px));background:var(--pmd-c-bg,#fff);color:var(--pmd-c-text,#111);' +
+      'border:1px solid var(--pmd-c-border,#bbb);border-radius:10px;box-shadow:0 16px 50px rgba(0,0,0,.28);' +
+      'padding:18px;font:14px system-ui,sans-serif';
+    overlay.appendChild(dialog);
+    return { overlay, dialog };
+  }
+
+  function heading(text) {
+    const h = document.createElement('div');
+    h.style.cssText = 'font-size:17px;font-weight:600;margin-bottom:8px';
+    h.textContent = text;
+    return h;
+  }
+
+  function paragraph(text) {
+    const p = document.createElement('div');
+    p.style.cssText = 'font-size:13px;line-height:1.5;opacity:.85;margin-bottom:12px;white-space:pre-wrap';
+    p.textContent = text;
+    return p;
+  }
+
+  function button(label, primary) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.style.cssText =
+      'padding:8px 14px;border-radius:6px;border:1px solid var(--pmd-c-border,#aaa);cursor:pointer;' +
+      'background:transparent;color:inherit' + (primary ? ';font-weight:600' : '');
+    return b;
+  }
+
+  function confirmDialog(title, message, confirmLabel) {
+    const { overlay, dialog } = buildOverlay();
+    return new Promise((resolve) => {
+      dialog.appendChild(heading(title));
+      dialog.appendChild(paragraph(message));
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px';
+      const no = button('Cancel', false);
+      const yes = button(confirmLabel, true);
+      const finish = (v) => {
+        overlay.remove();
+        resolve(v);
+      };
+      no.addEventListener('click', () => finish(false));
+      yes.addEventListener('click', () => finish(true));
+      actions.append(no, yes);
+      dialog.appendChild(actions);
+      overlay.addEventListener('mousedown', (e) => {
+        if (e.target === overlay) finish(false);
+      });
+      document.body.appendChild(overlay);
+      yes.focus();
+    });
+  }
+
+  function noticeDialog(title, message, command) {
+    const { overlay, dialog } = buildOverlay();
+    dialog.appendChild(heading(title));
+    dialog.appendChild(paragraph(message));
+
+    if (command) {
+      const code = document.createElement('div');
+      code.textContent = command;
+      code.style.cssText =
+        'font:12px ui-monospace,SFMono-Regular,Menlo,monospace;padding:9px 10px;margin-bottom:12px;' +
+        'border:1px solid var(--pmd-c-border,#ccc);border-radius:6px;user-select:all;overflow-x:auto;' +
+        'white-space:nowrap';
+      dialog.appendChild(code);
+    }
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px';
+    if (command) {
+      const copy = button('Copy command', false);
+      copy.addEventListener('click', () => {
+        try {
+          navigator.clipboard.writeText(command);
+          copy.textContent = 'Copied';
+        } catch (_) {
+          copy.textContent = 'Select it by hand';
+        }
+      });
+      actions.appendChild(copy);
+    }
+    const done = button('Close', true);
+    done.addEventListener('click', () => overlay.remove());
+    actions.appendChild(done);
+    dialog.appendChild(actions);
+    overlay.addEventListener('mousedown', (e) => {
+      if (e.target === overlay) overlay.remove();
+    });
+    document.body.appendChild(overlay);
+    done.focus();
+  }
+
+  function showSetup() {
+    noticeDialog(
+      'The Excel helper is not running',
+      'Excel has no way to accept text from another app on its own, so this plugin ships a ' +
+        'small background helper that does the AppleScript write for it.\n\n' +
+        'Download excel_bridge.py from the plugin repository, then run this once in Terminal:',
+      'python3 ~/Downloads/excel_bridge.py --install-agent'
+    );
+  }
+
+  function showPermission() {
+    noticeDialog(
+      'macOS blocked the write',
+      'The helper is running, but macOS has not given it permission to control Microsoft Excel.\n\n' +
+        'Open System Settings → Privacy & Security → Automation, find the entry for Python (or ' +
+        'Excel Bridge), and switch on Microsoft Excel. If no entry is there yet, send once more — ' +
+        'the prompt appears the first time a write is attempted, and dismissing it counts as a no.'
+    );
+  }
+
+  // ------------------------------------------------------- what to send
+
+  function normalise(text) {
+    return String(text == null ? '' : text)
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function plainSelection() {
+    try {
+      const sel = window.getSelection && window.getSelection();
+      return sel ? normalise(sel.toString()) : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  // extractSelection only reports containers — taglines, analytics, undertags,
+  // cites. Highlight a sentence inside card body text and it comes back empty,
+  // which is exactly when the raw-text fallback earns its keep.
+  function collect() {
+    let extracted = null;
+    try {
+      if (api && typeof api.extractSelection === 'function') extracted = api.extractSelection();
+    } catch (_) {}
+
+    const items =
+      extracted && extracted.ok && Array.isArray(extracted.items) ? extracted.items : null;
+
+    if (items && items.length) {
+      const wanted = choice('include', KIND_FILTERS, 'Everything selected');
+      const kept = wanted ? items.filter((i) => wanted.indexOf(i.kind) !== -1) : items;
+      if (!kept.length) {
+        const kinds = [];
+        items.forEach((i) => {
+          if (kinds.indexOf(i.kind) === -1 && ALL_KINDS.indexOf(i.kind) !== -1) kinds.push(i.kind);
+        });
+        return {
+          error: 'filtered-out',
+          detail:
+            'The selection holds ' +
+            (kinds.join(', ') || 'nothing') +
+            ', and this plugin is set to send ' +
+            String(setting('include', 'Everything selected')).toLowerCase() +
+            '.'
+        };
+      }
+      return { cells: kept.map((i) => normalise(i.text)).filter(Boolean) };
+    }
+
+    if (bool('plainTextFallback', true)) {
+      const raw = plainSelection();
+      if (raw) return { cells: [raw], plain: true };
+    }
+
+    return { error: (extracted && extracted.error) || 'empty-selection' };
+  }
+
+  // -------------------------------------------------------------- sending
+
+  function describe(result) {
+    const where = result.cell
+      ? result.cell + (result.workbook ? ' — ' + result.workbook : '')
+      : result.workbook || 'Excel';
+    const n = result.written || 0;
+    return (n > 1 ? 'Sent ' + n + ' cells to ' : 'Sent to ') + where;
+  }
+
+  function explain(error, result) {
+    switch (error) {
+      case 'excel-not-open':
+        return 'Excel is not open.';
+      case 'no-workbook':
+        return 'Excel is open but has no workbook.';
+      case 'multiple-workbooks':
+        return (
+          (result.count || 'Several') +
+          ' workbooks are open, and this plugin is set to refuse when there is more than one.'
+        );
+      case 'cell-busy':
+        return 'Excel did not answer. If a cell is open for editing, press Return or Escape there. If Excel only just started, give it a moment and send again.';
+      case 'not-a-sheet':
+        return 'The front Excel window is not a worksheet, so it has no active cell.';
+      case 'excel-refused':
+        return 'Excel refused the write. A protected sheet or a merged cell will do that.';
+      case 'no-cells':
+        return 'Nothing to send.';
+      case 'too-many-cells':
+        return 'That selection is too large to send in one keystroke (limit ' + result.limit + ').';
+      case 'no-osascript':
+        return 'The helper cannot find osascript, so it cannot reach Excel.';
+      case 'applescript':
+        return 'AppleScript error: ' + (result.detail || 'unknown');
+      default:
+        return 'Excel Paste failed: ' + error;
+    }
+  }
+
+  async function post(cells, force) {
+    return api.flowPost(BRIDGE_APP, '/insert', {
+      cells: cells,
+      advance: choice('advance', ADVANCE, 'Down one row'),
+      force: !!force,
+      singleWorkbookOnly: setting('singleWorkbookOnly', false) === true,
+      guardFormulas: bool('guardFormulas', true)
+    });
+  }
+
+  async function send(force) {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const picked = collect();
+      if (picked.error) {
+        toast(
+          picked.detail ||
+            (picked.error === 'no-heading-at-cursor'
+              ? 'Put the cursor in a tagline, or highlight the text you want.'
+              : 'Nothing selected.')
+        );
+        return;
+      }
+
+      let res = await post(picked.cells, force || !bool('confirmOverwrite', true));
+      if (!res || !res.ok) {
+        const err = (res && res.error) || 'unknown';
+        if (err === 'app-not-running' || err === 'no-such-app') showSetup();
+        else if (err === 'timeout') toast('The Excel helper did not answer in time.');
+        else if (err === 'unsupported') toast('This build of CardMirror has no plugin bridge.');
+        else toast('Bridge error: ' + err);
+        return;
+      }
+
+      let body = res.body || {};
+      if (!body.ok && body.error === 'needs-confirm') {
+        const go = await confirmDialog(
+          'That cell is not empty',
+          (body.cell || 'The active cell') +
+            (body.workbook ? ' in ' + body.workbook : '') +
+            ' already has something in it. Replace it?',
+          'Replace'
+        );
+        if (!go) return;
+        res = await post(picked.cells, true);
+        if (!res || !res.ok) {
+          toast('Bridge error: ' + ((res && res.error) || 'unknown'));
+          return;
+        }
+        body = res.body || {};
+      }
+
+      if (!body.ok) {
+        if (body.error === 'not-permitted') showPermission();
+        else toast(explain(body.error, body));
+        return;
+      }
+
+      if (!bool('quiet', false)) {
+        let msg = describe(body);
+        if (picked.plain) msg += ' (as plain text)';
+        if (body.truncated) msg += ' — ' + body.truncated + ' trimmed to fit a cell';
+        toast(msg);
+      }
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  async function status() {
+    const res = await api.flowPost(BRIDGE_APP, '/status', {});
+    if (!res || !res.ok) {
+      const err = (res && res.error) || 'unknown';
+      if (err === 'app-not-running' || err === 'no-such-app') showSetup();
+      else toast('Bridge error: ' + err);
+      return;
+    }
+    const body = res.body || {};
+    if (!body.excelRunning) {
+      toast('Helper is running. Excel is not open.');
+      return;
+    }
+    if (!body.ok) {
+      if (body.error === 'not-permitted') showPermission();
+      else toast(explain(body.error, body));
+      return;
+    }
+    if (!body.workbooks) {
+      toast('Excel is open with no workbook.');
+      return;
+    }
+    toast(
+      'Next send lands in ' +
+        (body.activeCell || 'the active cell') +
+        ' — ' +
+        (body.activeWorkbook || 'the active workbook') +
+        (body.workbooks > 1 ? ' (' + body.workbooks + ' open)' : '')
+    );
+  }
+
+  // --------------------------------------------------------- registration
+
+  const def = {
+    id: PLUGIN_ID,
+    name: 'Excel Paste',
+    apiVersion: 1,
+    settings: [
+      {
+        key: 'include',
+        label: 'What to send',
+        type: 'select',
+        options: Object.keys(KIND_FILTERS),
+        default: 'Everything selected',
+        description:
+          'Filters the selection by kind before it goes over. "Everything selected" sends ' +
+          'taglines, analytics, undertags and cites in document order.'
+      },
+      {
+        key: 'advance',
+        label: 'After writing, move the Excel cursor',
+        type: 'select',
+        options: Object.keys(ADVANCE),
+        default: 'Down one row',
+        description:
+          'Where the active cell ends up, so the next keystroke lands in the next cell instead ' +
+          'of over the last one.'
+      },
+      {
+        key: 'confirmOverwrite',
+        label: 'Ask before replacing a cell that has something in it',
+        type: 'boolean',
+        default: true,
+        description: 'Checked against the first target cell only, the way Verbatim does it.'
+      },
+      {
+        key: 'singleWorkbookOnly',
+        label: 'Refuse to send when more than one workbook is open',
+        type: 'boolean',
+        default: false,
+        description:
+          'Off by default: Excel remembers the cell you last clicked in the workbook you last ' +
+          'used, so the send lands where you left it even with several open. Turn this on if ' +
+          'you would rather be stopped than guess.'
+      },
+      {
+        key: 'guardFormulas',
+        label: 'Send text starting with = + - @ as text',
+        type: 'boolean',
+        default: true,
+        description:
+          'A tagline that opens with a dash is prose, but Excel reads it as a formula and ' +
+          'rejects the write. Turn this off if you want to send real formulas.'
+      },
+      {
+        key: 'plainTextFallback',
+        label: 'Fall back to the raw highlighted text',
+        type: 'boolean',
+        default: true,
+        description:
+          'CardMirror only reports whole taglines, analytics, undertags and cites. With this ' +
+          'on, highlighting a sentence inside card body text sends that sentence instead of ' +
+          'reporting an empty selection.'
+      },
+      {
+        key: 'quiet',
+        label: 'No confirmation message on a successful send',
+        type: 'boolean',
+        default: false,
+        description: 'Errors are still reported.'
+      }
+    ],
+    commands: [
+      {
+        id: PLUGIN_ID + '.send',
+        label: 'Excel: Paste Selection',
+        keywords: ['excel', 'send', 'cell', 'spreadsheet', 'tagline', 'analytic', 'undertag', 'xlsx'],
+        defaultKey: 'Ctrl-Alt-x',
+        run: async (given) => {
+          api = given;
+          await send(false);
+        }
+      },
+      {
+        id: PLUGIN_ID + '.replace',
+        label: 'Excel: Paste Selection, Replacing The Cell',
+        keywords: ['excel', 'send', 'replace', 'overwrite', 'cell'],
+        defaultKey: '',
+        run: async (given) => {
+          api = given;
+          await send(true);
+        }
+      },
+      {
+        id: PLUGIN_ID + '.status',
+        label: 'Excel: Where Am I Sending?',
+        keywords: ['excel', 'status', 'active cell', 'workbook', 'where'],
+        defaultKey: '',
+        run: async (given) => {
+          api = given;
+          await status();
+        }
+      },
+      {
+        id: PLUGIN_ID + '.setup',
+        label: 'Excel: Helper Setup',
+        keywords: ['excel', 'setup', 'install', 'helper', 'bridge', 'permission'],
+        defaultKey: '',
+        run: async (given) => {
+          api = given;
+          const res = await api.flowPost(BRIDGE_APP, '/ping', {});
+          if (res && res.ok) {
+            noticeDialog(
+              'The Excel helper is running',
+              'Version ' +
+                ((res.body && res.body.version) || 'unknown') +
+                '.\n\nPut the cursor in a tagline (or highlight any text), then press the key ' +
+                'bound to "Excel: Paste Selection" — Ctrl+Option+X unless you have changed it in ' +
+                'Settings → Keybindings. The text lands in whatever cell you last clicked in ' +
+                'Excel, in that file’s own formatting.\n\nTo remove the helper:',
+              'python3 ~/Library/Application\\ Support/excel-bridge/excel_bridge.py --uninstall-agent'
+            );
+          } else {
+            showSetup();
+          }
+        }
+      }
+    ]
+  };
+
+  try {
+    window.__registerCardMirrorPlugin?.(def);
+  } catch (e) {
+    console.error('[Excel Paste] registration failed', e);
+  }
+})();

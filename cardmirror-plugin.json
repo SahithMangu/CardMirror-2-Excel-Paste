@@ -1,0 +1,8 @@
+{
+  "id": "excel-paste",
+  "name": "Excel Paste",
+  "version": "1.0.0",
+  "description": "One keystroke drops the highlighted tagline, analytic or undertag into the active Excel cell, in the spreadsheet's own formatting.",
+  "author": "Sahith Mangu",
+  "apiVersion": 1
+}
