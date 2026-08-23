@@ -15,6 +15,30 @@ macOS only. See [What you need](#what-you-need).
 
 ---
 
+> ### Unofficial, unaffiliated, and a hobby project
+>
+> **I am not affiliated with, endorsed by, sponsored by, or connected to CardMirror or its
+> developer, Microsoft, EBB, Verbatim, the NSDA, Tabroom, or anyone else.** Nobody asked me to
+> build this and nobody has reviewed or approved it. It is a personal side project I made for
+> myself because I wanted the feature, and I am sharing it in case it is useful to somebody else.
+>
+> It is not an official CardMirror plugin and it is not part of CardMirror. It is a third-party
+> add-on that talks to CardMirror through the plugin interface CardMirror happens to expose, and it
+> could stop working at any time if that changes. CardMirror is in alpha and I do not control it.
+>
+> "CardMirror", "Microsoft Excel", "Verbatim", "EBB", "Tabroom" and every other name here belongs
+> to whoever owns it. I use them only to say what this thing works with.
+>
+> **Please do not report problems with this plugin to any of them.** If something here breaks, it is
+> my fault, not theirs — [open an issue on this repository](../../issues) instead. Sending them bug
+> reports for my code wastes the time of people who are giving their work away for free.
+>
+> No warranty of any kind. It writes into your spreadsheets, so keep backups of anything you would
+> be upset to lose, the same as you would with any tool that edits your files. See the
+> [licence](#license).
+
+---
+
 **Contents**
 
 - [Where this came from](#where-this-came-from)
