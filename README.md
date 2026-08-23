@@ -1,5 +1,15 @@
 # Excel Paste
 
+[![release](https://img.shields.io/github/v/release/SahithMangu/CardMirror-2-Excel-Paste?label=release&color=0a7bbb)](https://github.com/SahithMangu/CardMirror-2-Excel-Paste/releases/latest)
+[![license MIT](https://img.shields.io/badge/license-MIT-4c1)](#license)
+[![unofficial](https://img.shields.io/badge/project-unofficial-e05d44)](#unofficial-unaffiliated-and-a-hobby-project)
+
+[![platform macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](#what-you-need)
+[![CardMirror 1.3.0+](https://img.shields.io/badge/CardMirror-1.3.0%2B-7d4cdb)](#what-you-need)
+[![Microsoft Excel 16+](https://img.shields.io/badge/Microsoft%20Excel-16%2B-217346)](#what-you-need)
+[![dependencies none](https://img.shields.io/badge/dependencies-none-4c1)](#what-you-need)
+[![network access none](https://img.shields.io/badge/network%20access-none-4c1)](#does-it-need-the-internet)
+
 A CardMirror plugin that does one thing: put the cursor in a tagline, press one key, and the text
 lands in the Excel cell you last clicked — looking like the rest of that spreadsheet, not like
 CardMirror.
