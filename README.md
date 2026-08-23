@@ -225,10 +225,29 @@ Put the cursor in a tagline and press the key. That is the whole thing.
 
 | What you have selected | What gets pasted |
 | --- | --- |
-| Cursor in a tagline, nothing highlighted | That tagline |
+| Cursor in a tagline, nothing highlighted | That tagline, and only that tagline |
+| Cursor in an analytic, undertag or cite | That line, and only that line |
+| Cursor in card body text, nothing highlighted | Nothing. It says so rather than guessing |
 | A highlighted span | Every tagline, analytic, undertag and cite inside it — one per cell, down the column, in document order |
 | A highlighted sentence inside card body text | That sentence, as plain text. CardMirror reports nothing structural for body text, so the plugin falls back to the raw highlighted text |
-| Nothing, cursor in body text | Nothing. It tells you so rather than pasting something surprising |
+
+### What "nothing highlighted" means, exactly
+
+This is worth spelling out, because CardMirror's own answer is broader than you would guess and it
+is easy to be surprised by it.
+
+When you press the key with nothing highlighted, CardMirror is asked what the selection is. With a
+collapsed cursor it walks up to the nearest heading and returns **everything underneath it**. If the
+cursor is anywhere in a card, that is the tagline *and* the cite *and* the undertag. If the cursor is
+under a bare block heading, it can be every card in the block. That is the right answer for a bulk
+export, and the wrong one for a plugin whose whole promise is one keystroke, one tagline, one cell.
+
+So by default this plugin narrows it: **the single line the cursor is actually sitting in.** Cursor
+in the tagline, you get the tagline. Cursor in the cite, you get the cite. Cursor in the body text of
+a card, you get nothing and a message saying so — because there is no one line you meant.
+
+If you preferred the broad behaviour, *When nothing is highlighted* in the settings has it, and a
+third option refuses to paste at all unless you have highlighted something.
 
 Everything is on the command palette (`Cmd+Shift+Space`) as well:
 
@@ -273,6 +292,7 @@ Both halves are adjustable — see *Formatting of an empty cell* below.
 | --- | --- | --- |
 | Extra keyboard shortcut | empty | A second shortcut, handled by the plugin itself. Only needed for combinations CardMirror's key recorder cannot capture — see [Step 3](#step-3--the-key) |
 | What to send | Everything selected | Filter by kind: taglines and analytics, analytics only, undertags only, cites only |
+| When nothing is highlighted | Just the line the cursor is in | Or the whole card or section, or nothing at all. See [What "nothing highlighted" means](#what-nothing-highlighted-means-exactly) |
 | After writing, move the Excel cursor | Down one row | Or right one column, or stay put. This is what makes repeated presses fill a column |
 | Formatting of an empty cell | Match the cells around it | Or always copy the previous cell, or leave the cell at Excel's default. See [Formatting](#formatting) |
 | Ask before replacing a cell that has something in it | On | Checked against the first target cell only, the way Verbatim does it |
@@ -317,6 +337,10 @@ Worth being precise about two of them:
 - **`--stop` is temporary.** It stops the helper now, but the LaunchAgent is still installed, so it
   comes back at your next login. That is usually what you want between tournaments. `--status` will
   tell you it is not running but still starts at login.
+- **Killing the process by hand does not stop it.** The LaunchAgent is set to restart the helper if
+  it ever dies, so `pkill -f excel_bridge.py` is undone by macOS within a second or two. That is on
+  purpose — a crash mid-tournament should not silently take the feature away — but it means `--stop`
+  is the only thing that actually keeps it down.
 - **`--uninstall-agent` is permanent.** It stops the helper, removes the LaunchAgent, deletes the
   installed copy, and removes the registration so CardMirror stops listing it. Nothing starts at
   login again until you run `--install-agent`.
@@ -353,6 +377,14 @@ started and any paste that failed, and nothing else — no text, no filenames.
 **Nothing. It collects nothing, sends nothing, and stores nothing about you.** No analytics, no
 telemetry, no crash reporting, no update check, no account, no login. I have no server. I cannot see
 that you are using this, and there is no mechanism by which I could.
+
+### Does it need the internet?
+
+**No. It works completely offline**, which is the point — a tournament's wifi is not something to
+depend on. Once the plugin and the helper are installed, nothing here ever touches a network again.
+Downloading the two files in the first place needs the internet, and so does CardMirror's own
+"Check for updates" button, and that is the entire list. Pull the ethernet cable and every paste
+still lands.
 
 **The helper makes no network connections at all.** Not to me, not to GitHub, not to anywhere. This
 is not a promise about intent, it is a property of the code you can check in one line:

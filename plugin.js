@@ -19,6 +19,17 @@
     'Right one column': 'right',
     'Stay put': 'none'
   };
+  // What to do when nothing is highlighted. CardMirror's own answer is broad:
+  // with a collapsed cursor, extractSelection walks up to the enclosing
+  // heading and returns everything under it — for a cursor in a card that is
+  // the whole card (tagline AND cite AND undertag), and under a bare block
+  // heading it is every card in the block. Right for a bulk export, wrong for
+  // a plugin whose promise is one keystroke, one tagline, one cell.
+  const CURSOR_MODES = {
+    'Just the line the cursor is in': 'line',
+    'The whole card or section': 'section',
+    'Nothing, unless I highlight it': 'none'
+  };
   const INHERIT = {
     'Match the cells around it': 'smart',
     'Always copy the previous cell': 'always',
@@ -255,6 +266,13 @@
   // The shim has no extractSelection — that needs the editor view, which is
   // private. These are the classes CardMirror's schema renders those nodes
   // with, so the cursor-in-a-tagline case still works on a cold start.
+  // Climbing out of one of these means the cursor was NOT sitting in a
+  // container line — body text is inside a card, and a card follows a block
+  // heading rather than living inside it. Without this the climb escapes the
+  // card and reports the heading above it, so a cursor parked in card text
+  // would paste "Contention 1".
+  const STOP_CLASSES = ['pmd-card-body', 'pmd-card', 'pmd-analytic-unit', 'pmd-table'];
+
   const NODE_CLASSES = {
     'pmd-tag': 'tag',
     'pmd-analytic': 'analytic',
@@ -286,6 +304,9 @@
           return { ok: true, items: [{ kind: NODE_CLASSES[cls], text: text, source: {} }] };
         }
       }
+      for (let i = 0; i < STOP_CLASSES.length; i++) {
+        if (list.contains(STOP_CLASSES[i])) return null;
+      }
     }
     return null;
   }
@@ -307,42 +328,70 @@
     }
   }
 
+  function isCollapsed() {
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (!sel) return true;
+      if (typeof sel.isCollapsed === 'boolean') return sel.isCollapsed;
+      return !normalise(sel.toString());
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function filterItems(items) {
+    const wanted = choice('include', KIND_FILTERS, 'Everything selected');
+    const kept = wanted ? items.filter((i) => wanted.indexOf(i.kind) !== -1) : items;
+    if (!kept.length) {
+      const kinds = [];
+      items.forEach((i) => {
+        if (kinds.indexOf(i.kind) === -1 && ALL_KINDS.indexOf(i.kind) !== -1) kinds.push(i.kind);
+      });
+      return {
+        error: 'filtered-out',
+        detail:
+          'The selection holds ' +
+          (kinds.join(', ') || 'nothing') +
+          ', and this plugin is set to send ' +
+          String(setting('include', 'Everything selected')).toLowerCase() +
+          '.'
+      };
+    }
+    const cells = kept.map((i) => normalise(i.text)).filter(Boolean);
+    return cells.length ? { cells: cells } : { error: 'empty-selection' };
+  }
+
   // extractSelection only reports containers — taglines, analytics, undertags,
   // cites. Highlight a sentence inside card body text and it comes back empty,
   // which is exactly when the raw-text fallback earns its keep.
   function collect() {
+    const collapsed = isCollapsed();
+
+    // Decide the no-highlight case here rather than inheriting CardMirror's
+    // section-wide answer by default.
+    if (collapsed) {
+      const mode = choice('cursorMode', CURSOR_MODES, 'Just the line the cursor is in');
+      if (mode === 'none') return { error: 'cursor-off' };
+      if (mode === 'line') {
+        const one = domExtract();
+        if (!one) return { error: 'cursor-not-on-a-line' };
+        return filterItems(one.items);
+      }
+      // 'section' falls through to CardMirror's own behaviour.
+    }
+
     let extracted = null;
     try {
       if (api && typeof api.extractSelection === 'function') extracted = api.extractSelection();
     } catch (_) {}
-    // No api yet (the extra shortcut fired first): read the DOM instead.
-    if (!extracted || (!extracted.ok && extracted.error !== 'empty-selection')) {
+    // No api yet (the extra shortcut fired before any command ran): read the DOM.
+    if ((!extracted || !extracted.ok) && collapsed) {
       const viaDom = domExtract();
       if (viaDom) extracted = viaDom;
     }
 
-    const items =
-      extracted && extracted.ok && Array.isArray(extracted.items) ? extracted.items : null;
-
-    if (items && items.length) {
-      const wanted = choice('include', KIND_FILTERS, 'Everything selected');
-      const kept = wanted ? items.filter((i) => wanted.indexOf(i.kind) !== -1) : items;
-      if (!kept.length) {
-        const kinds = [];
-        items.forEach((i) => {
-          if (kinds.indexOf(i.kind) === -1 && ALL_KINDS.indexOf(i.kind) !== -1) kinds.push(i.kind);
-        });
-        return {
-          error: 'filtered-out',
-          detail:
-            'The selection holds ' +
-            (kinds.join(', ') || 'nothing') +
-            ', and this plugin is set to send ' +
-            String(setting('include', 'Everything selected')).toLowerCase() +
-            '.'
-        };
-      }
-      return { cells: kept.map((i) => normalise(i.text)).filter(Boolean) };
+    if (extracted && extracted.ok && Array.isArray(extracted.items) && extracted.items.length) {
+      return filterItems(extracted.items);
     }
 
     if (bool('plainTextFallback', true)) {
@@ -361,6 +410,19 @@
       : result.workbook || 'Excel';
     const n = result.written || 0;
     return (n > 1 ? 'Sent ' + n + ' cells to ' : 'Sent to ') + where;
+  }
+
+  function nothingToSend(error) {
+    switch (error) {
+      case 'cursor-off':
+        return 'Nothing highlighted, and this plugin is set to paste only what you highlight.';
+      case 'cursor-not-on-a-line':
+        return 'The cursor is not in a tagline, analytic, undertag or cite. Put it in one, or highlight the text you want.';
+      case 'no-heading-at-cursor':
+        return 'Put the cursor in a tagline, or highlight the text you want.';
+      default:
+        return 'Nothing selected.';
+    }
   }
 
   function explain(error, result) {
@@ -414,12 +476,7 @@
     try {
       const picked = collect();
       if (picked.error) {
-        toast(
-          picked.detail ||
-            (picked.error === 'no-heading-at-cursor'
-              ? 'Put the cursor in a tagline, or highlight the text you want.'
-              : 'Nothing selected.')
-        );
+        toast(picked.detail || nothingToSend(picked.error));
         return;
       }
 
@@ -591,6 +648,19 @@
         description:
           'Filters the selection by kind before it goes over. "Everything selected" sends ' +
           'taglines, analytics, undertags and cites in document order.'
+      },
+      {
+        key: 'cursorMode',
+        label: 'When nothing is highlighted',
+        type: 'select',
+        options: Object.keys(CURSOR_MODES),
+        default: 'Just the line the cursor is in',
+        description:
+          'With nothing highlighted, CardMirror reports everything under the nearest heading \u2014 ' +
+          'for a cursor anywhere in a card that is the tagline and the cite and the undertag, and ' +
+          'under a block heading it is every card in the block. The default here narrows that to ' +
+          'the one line the cursor is actually sitting in. Choose the whole card or section if you ' +
+          'want the broad behaviour, or nothing at all if a paste should always follow a highlight.'
       },
       {
         key: 'advance',
