@@ -94,11 +94,87 @@ def log(msg: str) -> None:
 # setting it leaves every bit of the cell's formatting alone, which is the
 # whole point: the text arrives in the file's own font, not the document's.
 INSERT_SCRIPT = r"""
+-- Every cell's formatting is read as one list and compared element-wise.
+-- Coercing Excel's enum constants (underline style, fill pattern, alignment)
+-- to text can fail outright, so nothing here is coerced.
+on fmtKey(r)
+	tell application "Microsoft Excel"
+		set f to font object of r
+		set i to interior object of r
+		return {name of f, font size of f, bold of f, italic of f, underline of f, ¬
+			font color index of f, color index of i, pattern of i, number format of r, ¬
+			horizontal alignment of r, wrap text of r, indent level of r}
+	end tell
+end fmtKey
+
+-- Make an empty cell look like the ones it is being added to, so a new row
+-- picks up the column's font and number format instead of Excel's blank
+-- default. `autofill ... fill formats` copies formatting only and never
+-- touches the clipboard.
+--
+-- "smart" copies only when the two cells before it agree with each other.
+-- That is the guard against the common shape of a tracker: with a bold,
+-- filled header in row 1 and the first entry going into row 2, copying the
+-- neighbour blindly would dress every tagline up as a header. Two cells
+-- agreeing means a run has been established, and a run is safe to join.
+on inheritFormat(c, fillAxis, fillMode)
+	-- `fillAxis`, not `axis`: `axis` is Excel's chart-axis class, and inside a
+	-- tell block the dictionary term shadows the parameter, so `axis is "right"`
+	-- was silently always false and every sideways fill took the vertical
+	-- branch. Every identifier in this file was audited against the dictionary
+	-- after that; this was the only collision.
+	tell application "Microsoft Excel"
+		try
+			if ((string value of c) as text) is not "" then return "skip-occupied"
+			if fillAxis is "right" then
+				set dr to 0
+				set dc to -1
+				set edge to first column index of c
+			else
+				set dr to -1
+				set dc to 0
+				set edge to first row index of c
+			end if
+			-- Bounds first. Offsetting off the top or left edge of the sheet
+			-- raises, and an entry in row 1 or 2 with nothing to learn from is
+			-- an ordinary outcome, not a failure worth reporting as one.
+			if fillMode is "always" then
+				if edge < 2 then return "skip-edge"
+			else
+				if edge < 3 then return "skip-edge"
+			end if
+			set prev1 to (get offset c row offset dr column offset dc)
+			if ((string value of prev1) as text) is "" then return "skip-blank"
+			if fillMode is not "always" then
+				set prev2 to (get offset c row offset (dr * 2) column offset (dc * 2))
+				if ((string value of prev2) as text) is "" then return "skip-blank"
+				if my fmtKey(prev1) is not my fmtKey(prev2) then return "skip-mixed"
+			end if
+			-- The destination must contain the source and be contiguous. Built
+			-- with `get resize` rather than by pasting addresses into a range
+			-- string: an Excel set to R1C1 reference style hands back "R3C6",
+			-- and a range built from that text is not portable. Nesting the
+			-- address lookups inside the parameter also made autofill fail
+			-- silently, which is how this was found.
+			if fillAxis is "right" then
+				set dest to (get resize prev1 column size 2)
+			else
+				set dest to (get resize prev1 row size 2)
+			end if
+			autofill prev1 destination dest type fill formats
+			return "copied"
+		on error number n
+			return "failed:" & (n as text)
+		end try
+	end tell
+end inheritFormat
+
 on run argv
 	set advanceDir to item 1 of argv
 	set forceFlag to (item 2 of argv is "1")
 	set singleFlag to (item 3 of argv is "1")
-	set vals to rest of (rest of (rest of argv))
+	set inheritMode to item 4 of argv
+	set vals to rest of (rest of (rest of (rest of argv)))
 	set valCount to count of vals
 	if valCount is 0 then return "ERR" & linefeed & "no-cells"
 	tell application "Microsoft Excel"
@@ -128,8 +204,15 @@ on run argv
 			end if
 		end if
 		set written to 0
+		set fmtStatus to "off"
 		repeat with i from 1 to valCount
 			set c to active cell
+			-- Formats first, then the value: a column formatted as text should
+			-- receive the text as text, which is only true in that order.
+			if inheritMode is not "off" then
+				set thisStatus to my inheritFormat(c, advanceDir, inheritMode)
+				if i is 1 then set fmtStatus to thisStatus
+			end if
 			set value2 of c to (item i of vals)
 			set written to written + 1
 			set moveDir to advanceDir
@@ -143,7 +226,10 @@ on run argv
 				activate object (get offset c row offset 0 column offset 1)
 			end if
 		end repeat
-		return "OK" & linefeed & (written as text) & linefeed & firstAddr & linefeed & wbName
+		-- Workbook name goes last: it is the only field that can contain a
+		-- colon or a newline, so everything before it must be single-token.
+		return "OK" & linefeed & (written as text) & linefeed & firstAddr & ¬
+			linefeed & fmtStatus & linefeed & wbName
 	end tell
 end run
 """
@@ -289,10 +375,14 @@ def do_insert(body: dict) -> dict:
     advance = body.get("advance")
     if advance not in ("down", "right", "none"):
         advance = "down"
+    inherit = body.get("inheritFormat")
+    if inherit not in ("smart", "always", "off"):
+        inherit = "smart"
     args = [
         advance,
         "1" if body.get("force") else "0",
         "1" if body.get("singleWorkbookOnly") else "0",
+        inherit,
         *cells,
     ]
 
@@ -313,8 +403,11 @@ def do_insert(body: dict) -> dict:
             "ok": True,
             "written": written,
             "cell": field(lines, 2),
-            "workbook": "\n".join(lines[3:]),
+            "format": field(lines, 3),
+            "workbook": "\n".join(lines[4:]),
         }
+        if out["format"].startswith("failed"):
+            log(f"format copy failed ({out['format']}); the text was still written")
         if truncated:
             out["truncated"] = truncated
         return out

@@ -19,6 +19,11 @@
     'Right one column': 'right',
     'Stay put': 'none'
   };
+  const INHERIT = {
+    'Match the cells around it': 'smart',
+    'Always copy the previous cell': 'always',
+    'Leave it as Excel has it': 'off'
+  };
 
   let api = null;
   // Holding the key down would otherwise queue a write per repeat and march
@@ -288,6 +293,7 @@
     return api.flowPost(BRIDGE_APP, '/insert', {
       cells: cells,
       advance: choice('advance', ADVANCE, 'Down one row'),
+      inheritFormat: choice('inheritFormat', INHERIT, 'Match the cells around it'),
       force: !!force,
       singleWorkbookOnly: setting('singleWorkbookOnly', false) === true,
       guardFormulas: bool('guardFormulas', true)
@@ -341,6 +347,12 @@
         if (body.error === 'not-permitted') showPermission();
         else toast(explain(body.error, body));
         return;
+      }
+
+      // The format copy is best-effort by design — a failure still wrote the
+      // text, so it must not interrupt. It should not vanish either.
+      if (body.format && String(body.format).indexOf('failed') === 0) {
+        console.warn('[Excel Paste] could not copy the column formatting (' + body.format + ')');
       }
 
       if (!bool('quiet', false)) {
@@ -411,6 +423,20 @@
         description:
           'Where the active cell ends up, so the next keystroke lands in the next cell instead ' +
           'of over the last one.'
+      },
+      {
+        key: 'inheritFormat',
+        label: 'Formatting of an empty cell',
+        type: 'select',
+        options: Object.keys(INHERIT),
+        default: 'Match the cells around it',
+        description:
+          'An empty cell has no formatting of its own, so text written into one arrives in ' +
+          'Excel\u2019s blank default rather than the column\u2019s font. This copies the ' +
+          'formatting of the cells already there. "Match the cells around it" only does so once ' +
+          'the two cells before it agree, which keeps a bold header row from being copied onto ' +
+          'the first entry underneath it. Cells that already have content keep their own ' +
+          'formatting either way.'
       },
       {
         key: 'confirmOverwrite',

@@ -45,9 +45,31 @@ over.
 - **A highlighted sentence inside card body text** — CardMirror reports nothing for that, so the
   plugin falls back to the raw highlighted text. One cell, plain.
 
-Formatting in the spreadsheet is left strictly alone. Writing into a bold, 16pt, yellow-filled cell
-leaves it bold, 16pt and yellow — only the contents change. That is the point of writing the cell's
-value rather than pasting into it.
+## Formatting
+
+Nothing from CardMirror comes across. What the text looks like in Excel is Excel's business, and the
+plugin's job is to stay out of the way of it.
+
+**A cell that already has formatting keeps it.** Writing into a bold, 16pt, yellow-filled cell
+leaves it bold, 16pt and yellow — only the contents change. That is what writing a cell's *value*
+gets you, and what pasting into it would not.
+
+**An empty cell has no formatting to keep**, which is the awkward half. A brand-new cell is whatever
+your Excel's blank default is, so a tagline landing in one arrives looking nothing like the column it
+just joined. So before writing, the plugin copies the formatting of the cells already in that
+column — font, size, wrapping, number format, alignment, fill — using Excel's own fill-formats
+operation. The clipboard is not involved at any point.
+
+It only does that once the column has established what it looks like: **the two cells before the
+target have to agree with each other.** That rule is there for the commonest shape of a tracker — a
+bold, filled header in row 1, and your first entry going into row 2. Copying the neighbour blindly
+would dress every tagline up as a header. Two cells agreeing means there is a run to join, and a run
+is safe to join; until then the cell is left at Excel's default, which is also what typing would
+give you.
+
+Filling across a row instead of down a column reads the cells to the left, on the same rule.
+
+Both halves are adjustable — see *Formatting of an empty cell* below.
 
 ## Install
 
@@ -151,6 +173,7 @@ Everything is also on the command palette (`Cmd/Ctrl+Shift+Space`):
 | --- | --- | --- |
 | What to send | Everything selected | Filter by kind: taglines and analytics, analytics only, undertags only, cites only |
 | After writing, move the Excel cursor | Down one row | Or right one column, or stay put. This is what makes repeated presses fill a column |
+| Formatting of an empty cell | Match the cells around it | Or always copy the previous cell, or leave the cell at Excel's default. See [Formatting](#formatting) |
 | Ask before replacing a cell that has something in it | On | Checked against the first target cell only, the way Verbatim does it |
 | Refuse to send when more than one workbook is open | Off | See below |
 | Send text starting with `= + - @` as text | On | See below |
@@ -218,7 +241,10 @@ The only matches are the loopback server itself. Specifics:
   the equivalent would target LibreOffice Calc over UNO.
 - **Desktop only.** The web edition has no Electron host and no bridge.
 - Numeric-looking text becomes a number, because that is what Excel does with a value you type.
-  `2009` arrives as the number 2009.
+  `2009` arrives as the number 2009 — unless the column it joins is formatted as text, in which case
+  inheriting that format keeps it text.
+- Formatting is copied from the cells immediately before the target, so a column whose formatting
+  changes halfway down is read as "mixed" and left alone rather than guessed at.
 - One cell holds one line. Newlines inside a sent item are collapsed to spaces rather than becoming
   in-cell breaks, which keeps a column sortable.
 - Text longer than Excel's own 32,767-character cell limit is truncated, and the plugin says so.
