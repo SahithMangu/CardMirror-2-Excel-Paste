@@ -27,18 +27,36 @@
 
   let api = null;
   // Holding the key down would otherwise queue a write per repeat and march
-  // the active cell down the sheet.
+  // the active cell down the sheet. This also stops the extra-shortcut
+  // listener and CardMirror's own keymap from both acting on one press: the
+  // flag is set synchronously, before either can await anything.
   let inFlight = false;
 
   // ------------------------------------------------------------- settings
 
+  // CardMirror keeps plugin settings in localStorage under `plugin:<id>`,
+  // nested in that object under `__settings`. Reading them directly is the
+  // only way to know the configured shortcut before a command has run and
+  // handed over an api.
+  const STORE_KEY = 'plugin:' + PLUGIN_ID;
+
+  function storedSettings() {
+    try {
+      const all = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      const bag = all && all.__settings;
+      return bag && typeof bag === 'object' && !Array.isArray(bag) ? bag : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
   function setting(key, fallback) {
     try {
       const v = api && api.settings ? api.settings.get(key) : undefined;
-      return v === undefined ? fallback : v;
-    } catch (_) {
-      return fallback;
-    }
+      if (v !== undefined) return v;
+    } catch (_) {}
+    const stored = storedSettings()[key];
+    return stored === undefined ? fallback : stored;
   }
 
   const bool = (key, fallback) => setting(key, fallback) !== false;
@@ -46,6 +64,26 @@
     const v = setting(key, null);
     return v != null && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : map[fallback];
   };
+
+  function domToast(msg) {
+    let host = document.getElementById('excel-paste-toast');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'excel-paste-toast';
+      host.style.cssText =
+        'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:99999;' +
+        'background:#232323;color:#fff;padding:8px 14px;border-radius:6px;font-size:13px;' +
+        'max-width:70vw;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;' +
+        'transition:opacity .25s';
+      document.body.appendChild(host);
+    }
+    host.textContent = String(msg);
+    host.style.opacity = '1';
+    clearTimeout(host._hide);
+    host._hide = setTimeout(() => {
+      host.style.opacity = '0';
+    }, 4000);
+  }
 
   function toast(msg) {
     try {
@@ -191,6 +229,67 @@
     );
   }
 
+  // --------------------------------------------------------- cold start
+
+  // A command run is the only thing CardMirror hands an api to. The extra
+  // shortcut below can fire before that has ever happened, so stand in a
+  // shim over the preload bridge the real api is itself a thin wrapper on.
+  function fallbackApi() {
+    const host = window.electronAPI || null;
+    return {
+      async flowPost(appId, route, body) {
+        return host && host.flowPost
+          ? await host.flowPost(appId, route, body)
+          : { ok: false, error: 'unsupported' };
+      },
+      showToast: domToast,
+      settings: { get: (k) => storedSettings()[k] }
+    };
+  }
+
+  function ensureApi() {
+    if (!api) api = fallbackApi();
+    return api;
+  }
+
+  // The shim has no extractSelection — that needs the editor view, which is
+  // private. These are the classes CardMirror's schema renders those nodes
+  // with, so the cursor-in-a-tagline case still works on a cold start.
+  const NODE_CLASSES = {
+    'pmd-tag': 'tag',
+    'pmd-analytic': 'analytic',
+    'pmd-undertag': 'undertag',
+    'pmd-cite-para': 'cite',
+    'pmd-pocket': 'pocket',
+    'pmd-hat': 'hat',
+    'pmd-block': 'block'
+  };
+
+  function domExtract() {
+    let sel;
+    try {
+      sel = window.getSelection && window.getSelection();
+    } catch (_) {
+      return null;
+    }
+    if (!sel || !sel.anchorNode) return null;
+    if (!sel.isCollapsed) return null; // a highlight is handled as plain text
+    let node = sel.anchorNode;
+    if (node.nodeType === 3) node = node.parentElement;
+    for (let hops = 0; node && hops < 12; hops++, node = node.parentElement) {
+      const list = node.classList;
+      if (!list) continue;
+      for (const cls in NODE_CLASSES) {
+        if (list.contains(cls)) {
+          const text = normalise(node.textContent);
+          if (!text) return null;
+          return { ok: true, items: [{ kind: NODE_CLASSES[cls], text: text, source: {} }] };
+        }
+      }
+    }
+    return null;
+  }
+
   // ------------------------------------------------------- what to send
 
   function normalise(text) {
@@ -216,6 +315,11 @@
     try {
       if (api && typeof api.extractSelection === 'function') extracted = api.extractSelection();
     } catch (_) {}
+    // No api yet (the extra shortcut fired first): read the DOM instead.
+    if (!extracted || (!extracted.ok && extracted.error !== 'empty-selection')) {
+      const viaDom = domExtract();
+      if (viaDom) extracted = viaDom;
+    }
 
     const items =
       extracted && extracted.ok && Array.isArray(extracted.items) ? extracted.items : null;
@@ -271,7 +375,11 @@
           ' workbooks are open, and this plugin is set to refuse when there is more than one.'
         );
       case 'cell-busy':
-        return 'Excel did not answer. If a cell is open for editing, press Return or Escape there. If Excel only just started, give it a moment and send again.';
+        return (
+          'Excel did not answer. Three things cause that: a macOS permission dialog waiting ' +
+          'for a click, a cell open for editing in Excel (press Return or Escape there), or an ' +
+          'Excel that launched a moment ago and is not listening yet.'
+        );
       case 'not-a-sheet':
         return 'The front Excel window is not a worksheet, so it has no active cell.';
       case 'excel-refused':
@@ -397,6 +505,64 @@
     );
   }
 
+  // ------------------------------------------------------- extra shortcut
+
+  // CardMirror's own Settings > Keybindings is the proper home for this, and
+  // the command ships a default it binds there. But its key recorder folds
+  // Control and Command into one "Mod" modifier, so some combinations cannot
+  // be expressed through that UI at all. This listener is the escape hatch:
+  // whatever is typed into the plugin's own shortcut setting, handled here.
+  const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
+
+  function parseCombo(text) {
+    const raw = String(text == null ? '' : text).trim();
+    if (!raw) return null;
+    const parts = raw.split(/[-+]/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 1) return null;
+    const combo = { key: parts.pop().toLowerCase(), mod: false, ctrl: false, alt: false, shift: false };
+    for (const part of parts) {
+      const p = part.toLowerCase();
+      if (p === 'mod' || p === 'cmd' || p === 'command' || p === 'meta' || p === 'super') combo.mod = true;
+      else if (p === 'ctrl' || p === 'control') combo.ctrl = true;
+      else if (p === 'alt' || p === 'option' || p === 'opt') combo.alt = true;
+      else if (p === 'shift') combo.shift = true;
+      else return null; // an unrecognised modifier is a typo, not a shortcut
+    }
+    return combo.key ? combo : null;
+  }
+
+  function comboMatches(e, combo) {
+    const needMeta = IS_MAC ? combo.mod : false;
+    const needCtrl = combo.ctrl || (!IS_MAC && combo.mod);
+    if (!!e.metaKey !== needMeta) return false;
+    if (!!e.ctrlKey !== needCtrl) return false;
+    if (!!e.altKey !== combo.alt) return false;
+    if (!!e.shiftKey !== combo.shift) return false;
+    if (String(e.key || '').toLowerCase() === combo.key) return true;
+    // Option plus a letter produces a symbol on macOS — Option+X arrives as
+    // "≈" — so compare the physical key as well.
+    const code = String(e.code || '');
+    let base = '';
+    if (/^Key[A-Z]$/.test(code)) base = code.slice(3).toLowerCase();
+    else if (/^Digit[0-9]$/.test(code)) base = code.slice(5);
+    else if (/^F[0-9]{1,2}$/.test(code)) base = code.toLowerCase();
+    return base !== '' && base === combo.key;
+  }
+
+  function onKeyDown(e) {
+    // This runs on every keystroke in the app, so get out cheaply: any
+    // shortcut worth binding carries a modifier or is a function key.
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && !/^F[0-9]{1,2}$/.test(String(e.key || ''))) return;
+    const combo = parseCombo(setting('hotkey', ''));
+    if (!combo || !comboMatches(e, combo)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ensureApi();
+    // send() guards itself against a double fire, so this landing alongside
+    // CardMirror's own binding for the same keys writes one cell, not two.
+    send(false);
+  }
+
   // --------------------------------------------------------- registration
 
   const def = {
@@ -404,6 +570,18 @@
     name: 'Excel Paste',
     apiVersion: 1,
     settings: [
+      {
+        key: 'hotkey',
+        label: 'Extra keyboard shortcut',
+        type: 'text',
+        default: '',
+        description:
+          'The shortcut normally lives in Settings \u2192 Keybindings, where this command ships ' +
+          'as Cmd+Option+X. Use this box only if you want a second one, or one that the key ' +
+          'recorder cannot capture \u2014 it treats Control and Command as the same modifier, so ' +
+          'Control-based combinations can only be set here. Write it with dashes: Mod-Alt-x ' +
+          '(Mod is Command), Ctrl-Alt-x, Cmd-Shift-e, F13. Leave it empty for none.'
+      },
       {
         key: 'include',
         label: 'What to send',
@@ -487,7 +665,7 @@
         id: PLUGIN_ID + '.send',
         label: 'Excel: Paste Selection',
         keywords: ['excel', 'send', 'cell', 'spreadsheet', 'tagline', 'analytic', 'undertag', 'xlsx'],
-        defaultKey: 'Ctrl-Alt-x',
+        defaultKey: 'Mod-Alt-x',
         run: async (given) => {
           api = given;
           await send(false);
@@ -544,5 +722,11 @@
     window.__registerCardMirrorPlugin?.(def);
   } catch (e) {
     console.error('[Excel Paste] registration failed', e);
+  }
+
+  try {
+    document.addEventListener('keydown', onKeyDown, true);
+  } catch (e) {
+    console.error('[Excel Paste] could not install the extra shortcut', e);
   }
 })();

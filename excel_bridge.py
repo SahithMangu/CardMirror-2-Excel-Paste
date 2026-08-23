@@ -518,6 +518,26 @@ def write_handshake(port: int) -> None:
             pass
 
 
+def session_info():
+    """The live session file, or None. `pid` alive is the test: the file is
+    written on start and removed on quit, but a crash can leave it behind."""
+    try:
+        data = json.loads((bridge_dir() / f"{APP_ID}.session.json").read_text())
+    except Exception:
+        return None
+    try:
+        os.kill(int(data.get("pid")), 0)
+    except PermissionError:
+        return data  # alive, just not ours to signal
+    except Exception:
+        return None
+    return data
+
+
+def helper_running() -> bool:
+    return session_info() is not None
+
+
 def clear_session() -> None:
     try:
         (bridge_dir() / f"{APP_ID}.session.json").unlink()
@@ -533,19 +553,30 @@ def agent_plist_path() -> Path:
 
 
 def resolve_python() -> str:
-    """A pyenv/venv/Homebrew-Cellar interpreter can vanish under the agent on
-    the next upgrade. Prefer a stable path when the current one looks
-    disposable."""
+    """Pick the interpreter the LaunchAgent will name for years.
+
+    `sys.executable` is the wrong answer here. A Homebrew or pyenv path has a
+    version in it (`.../python@3.13/...`), so the agent breaks the first time
+    that formula moves on, and the failure is invisible: launchd just cannot
+    start it. Nothing in this file needs anything newer than 3.8, so the
+    system interpreter is both sufficient and stable. It is only used if it
+    actually works — on a Mac with no Command Line Tools, /usr/bin/python3 is
+    a stub that prompts to install them.
+    """
+    system = "/usr/bin/python3"
+    if Path(system).exists():
+        try:
+            probe = subprocess.run(
+                [system, "-c", "import http.server, json, plistlib"],
+                capture_output=True,
+                timeout=20,
+            )
+            if probe.returncode == 0:
+                return system
+        except Exception:
+            pass
     exe = sys.executable or ""
-    if "/Cellar/" in exe or "/.pyenv/" in exe or "/venv/" in exe:
-        for candidate in (
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/usr/bin/python3",
-        ):
-            if Path(candidate).exists():
-                return candidate
-    return exe or "/usr/bin/python3"
+    return exe or system
 
 
 def install_agent() -> None:
@@ -590,6 +621,64 @@ def install_agent() -> None:
     print("Click OK. macOS only asks once.")
 
 
+def wait_for(state: bool, seconds: float = 5.0) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if helper_running() is state:
+            return True
+        time.sleep(0.2)
+    return helper_running() is state
+
+
+def start_agent() -> None:
+    """Start the installed helper now, without waiting for a login."""
+    path = agent_plist_path()
+    if not path.exists():
+        print("The background helper is not installed, so there is nothing to start.")
+        print()
+        print("  Install it (and have it start at login):")
+        print("      python3 excel_bridge.py --install-agent")
+        print()
+        print("  Or run it just for now, in this window, and stop it with Ctrl-C:")
+        print("      python3 excel_bridge.py")
+        sys.exit(1)
+    if helper_running():
+        print("Already running.")
+        return
+    uid = os.getuid()
+    # bootstrap registers it; kickstart covers the case where launchd already
+    # has it registered but idle. Both are no-ops when the other did the work.
+    subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(path)], capture_output=True)
+    subprocess.run(["launchctl", "kickstart", f"gui/{uid}/{AGENT_LABEL}"], capture_output=True)
+    if wait_for(True):
+        print("Started. CardMirror can reach it now.")
+    else:
+        print("Could not confirm it started.")
+        print(f"Check the log: {state_dir() / 'logs' / 'bridge.log'}")
+        sys.exit(1)
+
+
+def stop_agent() -> None:
+    """Stop it now. It comes back at the next login unless uninstalled."""
+    if not agent_plist_path().exists() and helper_running():
+        print("A copy is running in the foreground, not as a background agent.")
+        print("Press Ctrl-C in the window running it, or:  pkill -f excel_bridge.py")
+        return
+    subprocess.run(
+        ["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT_LABEL}"], capture_output=True
+    )
+    wait_for(False)
+    clear_session()
+    if helper_running():
+        print("It is still running. Try:  pkill -f excel_bridge.py")
+        sys.exit(1)
+    print("Stopped. Nothing of this is running now.")
+    if agent_plist_path().exists():
+        print("It will start again at your next login.")
+        print("To start it before then:   python3 excel_bridge.py --start")
+        print("To stop that happening:    python3 excel_bridge.py --uninstall-agent")
+
+
 def uninstall_agent() -> None:
     path = agent_plist_path()
     subprocess.run(
@@ -606,22 +695,91 @@ def uninstall_agent() -> None:
     except Exception:
         pass
     clear_session()
-    print("Background helper removed.")
+    # The handshake standard keeps an app's identity file forever, so a picker
+    # can still list an app that merely happens to be closed. An uninstall is
+    # not "closed" — leaving it would have CardMirror offering a helper that
+    # no longer exists on the machine.
+    try:
+        (bridge_dir() / f"{APP_ID}.json").unlink()
+    except Exception:
+        pass
+    try:
+        support_dir().rmdir()
+    except Exception:
+        pass
+    print("Background helper removed. Nothing of it starts at login any more.")
+    print()
+    print("What is left, if you want it gone too:")
+    print(f"  logs        {state_dir() / 'logs'}")
+    print("  permission  System Settings > Privacy & Security > Automation")
+    print("  the plugin  CardMirror > Settings > Plugins > Excel Paste > Uninstall")
 
 
 def print_status() -> None:
+    """Deliberately does not speak to Excel: reading a few files needs no
+    automation permission, so this always works and never raises a prompt."""
+    session = session_info()
+    if session:
+        print(f"Helper:      running (pid {session.get('pid')}, port {session.get('port')})")
+    else:
+        print("Helper:      not running")
+
+    plist = agent_plist_path()
+    if plist.exists():
+        print("Starts at login:  yes")
+    else:
+        print("Starts at login:  no")
+
+    installed = support_dir() / "excel_bridge.py"
+    print(f"Installed copy:   {installed if installed.exists() else 'none'}")
+    identity = bridge_dir() / f"{APP_ID}.json"
+    print(f"Known to CardMirror:  {'yes, ' + str(identity) if identity.exists() else 'no'}")
+    print()
+    if session:
+        print("CardMirror can reach it. To see which Excel cell a paste would land in,")
+        print('use "Excel: Where Am I Sending?" in CardMirror, or --check-excel here.')
+    elif plist.exists():
+        print("Start it now with:  python3 excel_bridge.py --start")
+    else:
+        print("Install it with:    python3 excel_bridge.py --install-agent")
+
+
+def check_excel() -> None:
+    """Ask Excel what it has open. Unlike --status this does drive Excel, so
+    macOS may raise its automation prompt for the terminal you run it in —
+    that is a separate grant from the one the background helper gets."""
+    if not excel_running():
+        print("Excel:  not running")
+        print("Nothing to check. Open Excel and a workbook, then try again.")
+        return
     s = do_status()
-    if not s.get("excelRunning"):
-        print("Excel: not running")
-        return
     if not s.get("ok"):
-        print(f"Excel: running, but the bridge could not read it ({s.get('error')})")
-        if s.get("detail"):
-            print(f"  {s['detail']}")
+        err = s.get("error")
+        if err == "not-permitted":
+            print("Excel:  running, but macOS refused to let this terminal drive it.")
+            print("Open System Settings > Privacy & Security > Automation and allow")
+            print("your terminal to control Microsoft Excel. The background helper")
+            print("is granted separately, on its own first paste.")
+        elif err == "cell-busy":
+            print("Excel:  running, but not answering.")
+            print("Three things cause that:")
+            print("  - a macOS permission dialog is open, waiting for a click")
+            print("  - a cell is open for editing (press Return or Escape in Excel)")
+            print("  - Excel launched moments ago and is not listening yet")
+        else:
+            print(f"Excel:  running, but the check failed ({err})")
+            if s.get("detail"):
+                print(f"        {s['detail']}")
         return
-    print(f"Excel: running, {s.get('workbooks')} workbook(s) open")
-    print(f"Active workbook: {s.get('activeWorkbook') or '(none)'}")
-    print(f"Active cell: {s.get('activeCell') or '(none)'}")
+    if not s.get("workbooks"):
+        print("Excel:  running, no workbook open")
+        print("Open or create a file — there is no cell to paste into yet.")
+        return
+    print(f"Excel:  running, {s.get('workbooks')} workbook(s) open")
+    print(f"Active workbook:  {s.get('activeWorkbook') or '(none)'}")
+    print(f"Active cell:      {s.get('activeCell') or '(none)'}")
+    print()
+    print("A paste right now would land in that cell.")
 
 
 def serve() -> None:
@@ -638,28 +796,48 @@ def serve() -> None:
         clear_session()
 
 
+HELP = """Excel Bridge — the local half of the CardMirror "Excel Paste" plugin.
+
+  --install-agent     Install it and start it. It will also start at login.
+  --start             Start it now (only if installed).
+  --stop              Stop it now. It returns at your next login.
+  --uninstall-agent   Stop it and remove it completely. Never runs again.
+
+  --status            Is it running? Does it start at login? Where does it live?
+  --check-excel       Ask Excel what it has open and where a paste would land.
+  --version           Print the version.
+  --help              This text.
+
+  no flags            Run it here, in the foreground, until you press Ctrl-C.
+                      Nothing is installed and nothing survives the window.
+
+It makes no network connections, stores nothing about you, and the only other
+program it ever runs is /usr/bin/osascript, to talk to Microsoft Excel.
+"""
+
+
 def main() -> None:
     args = sys.argv[1:]
-    if "--install-agent" in args:
-        install_agent()
-        return
-    if "--uninstall-agent" in args:
-        uninstall_agent()
-        return
-    if "--status" in args:
-        print_status()
-        return
-    if "--version" in args:
-        print(f"{APP_NAME} {APP_VERSION}")
-        return
-    if "--help" in args or "-h" in args:
-        print(__doc__.strip())
+    actions = {
+        "--install-agent": install_agent,
+        "--uninstall-agent": uninstall_agent,
+        "--start": start_agent,
+        "--stop": stop_agent,
+        "--status": print_status,
+        "--check-excel": check_excel,
+        "--version": lambda: print(f"{APP_NAME} {APP_VERSION}"),
+        "--help": lambda: print(HELP.strip()),
+        "-h": lambda: print(HELP.strip()),
+    }
+    for flag in args:
+        if flag in actions:
+            actions[flag]()
+            return
+    if args:
+        print(f"Unknown option: {args[0]}")
         print()
-        print("  --install-agent     install and start the background helper")
-        print("  --uninstall-agent   stop and remove it")
-        print("  --status            report what Excel currently has open")
-        print("  (no flags)          run in the foreground")
-        return
+        print(HELP.strip())
+        sys.exit(1)
     serve()
 
 
