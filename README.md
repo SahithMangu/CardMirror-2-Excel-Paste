@@ -231,17 +231,22 @@ SahithMangu/CardMirror-2-Excel-Paste
 
 Installing this way gives the plugin's row a **Check for updates** button.
 
-**If the install is refused**, CardMirror does not have this repository on its approved list yet.
-Open the developer console (command palette with `Cmd+Shift+Space`, then type `devtools`), run this
-once, then try the install again:
+This repository is on CardMirror's approved plugin list, so that should be all it takes. Thanks to
+Anthony Trufanov for adding it.
+
+**If the install is refused anyway**, CardMirror could not reach the approved list and fell back to
+an older copy of it. Either try again with a working internet connection, or open the developer
+console (command palette with `Cmd+Shift+Space`, then type `devtools`), run this once, and install
+again:
 
 ```js
 window.__plugins('community-on')
 ```
 
-That switch exists so that nobody can be talked into installing an arbitrary plugin by accident. A
-plugin runs with full access to CardMirror and your documents, so it is a deliberate speed bump, and
-you should read any plugin you install, including this one.
+That switch turns off the approved-list check entirely, which is worth understanding before you use
+it. It exists so that nobody can be talked into installing an arbitrary plugin by accident. A plugin
+runs with full access to CardMirror and your documents, so you should read any plugin you install,
+including this one.
 
 <details>
 <summary>Installing by hand instead</summary>
