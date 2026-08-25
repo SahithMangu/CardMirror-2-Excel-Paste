@@ -223,17 +223,6 @@ keeping the download around is a convenience and nothing more.
 
 First, make sure **Settings → Plugins → Enable plugins** is on.
 
-CardMirror ships a short allowlist of approved plugin repositories, and this one is not on it. Open
-the developer console (command palette with `Cmd+Shift+Space`, then type `devtools`) and run:
-
-```js
-window.__plugins('community-on')
-```
-
-That is a one-time step per machine. It exists so that nobody can be talked into installing an
-arbitrary plugin by accident — a plugin runs with full access to CardMirror and your documents, so
-this is a deliberate speed bump and you should read any plugin you install, including this one.
-
 Then **Settings → Plugins → Install a plugin**, paste this, press Install, and restart CardMirror:
 
 ```
@@ -241,6 +230,18 @@ SahithMangu/CardMirror-2-Excel-Paste
 ```
 
 Installing this way gives the plugin's row a **Check for updates** button.
+
+**If the install is refused**, CardMirror does not have this repository on its approved list yet.
+Open the developer console (command palette with `Cmd+Shift+Space`, then type `devtools`), run this
+once, then try the install again:
+
+```js
+window.__plugins('community-on')
+```
+
+That switch exists so that nobody can be talked into installing an arbitrary plugin by accident. A
+plugin runs with full access to CardMirror and your documents, so it is a deliberate speed bump, and
+you should read any plugin you install, including this one.
 
 <details>
 <summary>Installing by hand instead</summary>
