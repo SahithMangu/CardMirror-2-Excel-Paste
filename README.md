@@ -127,7 +127,7 @@ already have.
 | --- | --- | --- |
 | **macOS** | Required | Built and tested on macOS 26.2. The write is AppleScript, so this is Mac-only by construction — see [Known limitations](#known-limitations) for what Windows and Linux would take |
 | **Microsoft Excel for Mac** | Required | The real desktop app. Tested on 16.112. Excel Online, Excel in a browser tab, Numbers, and Google Sheets will not work — there is no "cell you last clicked" for another program to see |
-| **CardMirror** | 1.3.0 or newer | Older builds have no `extractSelection` and no plugin bridge. Desktop only; the web edition has no helper to talk to |
+| **CardMirror** | 1.3.0 or newer | Older builds have no `extractSelection` and no plugin bridge, and the manifest declares this, so an older CardMirror refuses the install rather than half-working. 1.4.0 adds the Browse picker, which makes installing a click. Desktop only; the web edition has no helper to talk to |
 | **Python 3** | Already on your Mac | Used only to run the helper. macOS provides one at `/usr/bin/python3` (3.9.6 here) and that is what gets used |
 
 **There is nothing to `pip install`.** The helper imports eleven modules and every one of them is in
@@ -223,13 +223,17 @@ keeping the download around is a convenience and nothing more.
 
 First, make sure **Settings → Plugins → Enable plugins** is on.
 
-Then **Settings → Plugins → Install a plugin**, paste this, press Install, and restart CardMirror:
+**On CardMirror 1.4.0 or newer** there is a picker: **Settings → Plugins → Browse**, search for
+Excel Paste, and install it in one click.
+
+**On 1.3.0**, or if you would rather type it, go to **Settings → Plugins → Install a plugin**, paste
+this, press Install, and restart CardMirror:
 
 ```
 SahithMangu/CardMirror-2-Excel-Paste
 ```
 
-Installing this way gives the plugin's row a **Check for updates** button.
+Either way the plugin's row gets a **Check for updates** button.
 
 This repository is on CardMirror's approved plugin list, so that should be all it takes. Thanks to
 Anthony Trufanov for adding it.
