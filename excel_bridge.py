@@ -242,6 +242,12 @@ end inheritFormat
 on applyGap(c, fillAxis, gapCount)
 	tell application "Microsoft Excel"
 		try
+			-- Pointing at a cell that already holds something is deliberate:
+			-- the user means that cell, so leave the cursor alone and let the
+			-- overwrite guard ask about the right one. Without this, clicking
+			-- a filled cell to replace it would step past it and ask about the
+			-- next one down instead.
+			if ((string value of c) as text) is not "" then return c
 			if fillAxis is "right" then
 				set dr to 0
 				set dc to -1

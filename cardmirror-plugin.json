@@ -1,7 +1,7 @@
 {
   "id": "excel-paste",
   "name": "Excel Paste",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Press one key and the tagline at your cursor lands in Excel's active cell, in that spreadsheet's own formatting. macOS only, and needs a small local helper.",
   "author": "Sahith Mangu",
   "apiVersion": 1,

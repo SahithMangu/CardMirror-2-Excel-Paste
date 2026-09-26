@@ -373,13 +373,16 @@ The gap goes in front of the *next* press. So a column built up over a round rea
 things you sent together sit together, and each new press starts after a blank row. Set it to 0 if
 you would rather everything ran continuously, or higher if you want more air.
 
-Two cases where no gap is added:
+Three cases where no gap is added:
 
 - **The first paste into empty space.** Nothing is above it, so there is nothing to separate it
   from. Row 1 stays row 1.
 - **A cursor you parked somewhere untouched.** If the cell above where you are pointing is empty,
   the text goes exactly where you put the cursor. The gap only appears when there is something
   directly behind the cursor to step away from, which after a paste is the thing you just wrote.
+- **A cell that already holds something.** Clicking a filled cell means you want that cell, so the
+  gap stays out of the way and you get the usual "that cell is not empty" prompt for the cell you
+  actually clicked.
 
 Blank rows left by the gap keep whatever formatting they already had. They are skipped rather than
 written to, so a column formatted in advance stays as you set it up, and an untouched sheet keeps
