@@ -364,6 +364,33 @@ Filling across a row instead of down a column reads the cells to the left, on th
 
 Both halves are adjustable — see *Formatting of an empty cell* below.
 
+## Spacing between pastes
+
+Everything sent by a single press goes on consecutive rows with nothing between it. If a selection
+holds a tagline, an analytic and a cite, those land in three rows that belong together.
+
+The gap goes in front of the *next* press. So a column built up over a round reads as blocks: the
+things you sent together sit together, and each new press starts after a blank row. Set it to 0 if
+you would rather everything ran continuously, or higher if you want more air.
+
+Two cases where no gap is added:
+
+- **The first paste into empty space.** Nothing is above it, so there is nothing to separate it
+  from. Row 1 stays row 1.
+- **A cursor you parked somewhere untouched.** If the cell above where you are pointing is empty,
+  the text goes exactly where you put the cursor. The gap only appears when there is something
+  directly behind the cursor to step away from, which after a paste is the thing you just wrote.
+
+Blank rows left by the gap keep whatever formatting they already had. They are skipped rather than
+written to, so a column formatted in advance stays as you set it up, and an untouched sheet keeps
+its blank rows blank.
+
+Format inheritance still works across a gap. A new entry matches the run above it even with blank
+rows in between, and the blank rows themselves are left alone, so a run with a fill colour does not
+bleed into the spacing.
+
+When the cursor advances right instead of down, all of this is columns rather than rows.
+
 ## Settings
 
 **Settings → Plugins → Excel Paste**.
@@ -374,6 +401,7 @@ Both halves are adjustable — see *Formatting of an empty cell* below.
 | What to send | Everything selected | Filter by kind: taglines and analytics, analytics only, undertags only, cites only |
 | When nothing is highlighted | Just the line the cursor is in | Or the whole card or section, or nothing at all. See [What "nothing highlighted" means](#what-nothing-highlighted-means-exactly) |
 | After writing, move the Excel cursor | Down one row | Or right one column, or stay put. This is what makes repeated presses fill a column |
+| Blank rows left between pastes | 1 | Separates one paste from the next. See [Spacing between pastes](#spacing-between-pastes) |
 | Formatting of an empty cell | Match the cells around it | Or always copy the previous cell, or leave the cell at Excel's default. See [Formatting](#formatting) |
 | Ask before replacing a cell that has something in it | On | Checked against the first target cell only, the way Verbatim does it |
 | Refuse to send when more than one workbook is open | Off | See below |

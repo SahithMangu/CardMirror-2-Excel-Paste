@@ -59,6 +59,9 @@ OSA_TIMEOUT_READ = 2.4
 MAX_CELLS = 200
 # Excel's own hard limit on the characters in one cell.
 MAX_CELL_CHARS = 32767
+# A gap is for readability, not for scrolling past. The ceiling only exists so
+# a typo in the setting cannot send the next paste hundreds of rows away.
+MAX_GAP = 50
 
 # Leading characters Excel reads as the start of a formula. A tagline that
 # opens with "-" is ordinary prose; Excel would try to evaluate it and fail.
@@ -107,17 +110,46 @@ on fmtKey(r)
 	end tell
 end fmtKey
 
+-- Copy the same properties fmtKey reads, one at a time, from one cell to
+-- another. Used only when a gap separates the two: `autofill` needs the
+-- source and destination to be contiguous, so across blank rows it would
+-- have to paint the blanks too, and clearing them afterwards would wipe
+-- whatever formatting the sheet's owner had already put on those rows.
+on copyFormat(src, dst)
+	tell application "Microsoft Excel"
+		set sf to font object of src
+		set df to font object of dst
+		set name of df to name of sf
+		set font size of df to font size of sf
+		set bold of df to bold of sf
+		set italic of df to italic of sf
+		set underline of df to underline of sf
+		set font color index of df to font color index of sf
+		set si to interior object of src
+		set di to interior object of dst
+		set color index of di to color index of si
+		set pattern of di to pattern of si
+		set number format of dst to number format of src
+		set horizontal alignment of dst to horizontal alignment of src
+		set wrap text of dst to wrap text of src
+		set indent level of dst to indent level of src
+	end tell
+end copyFormat
+
 -- Make an empty cell look like the ones it is being added to, so a new row
 -- picks up the column's font and number format instead of Excel's blank
--- default. `autofill ... fill formats` copies formatting only and never
--- touches the clipboard.
+-- default.
 --
 -- "smart" copies only when the two cells before it agree with each other.
 -- That is the guard against the common shape of a tracker: with a bold,
 -- filled header in row 1 and the first entry going into row 2, copying the
 -- neighbour blindly would dress every tagline up as a header. Two cells
 -- agreeing means a run has been established, and a run is safe to join.
-on inheritFormat(c, fillAxis, fillMode)
+--
+-- `lookBack` is how many cells back to search for that run. It is the gap
+-- setting plus one, so that a paste which deliberately left blank rows can
+-- still see the run on the other side of them.
+on inheritFormat(c, fillAxis, fillMode, lookBack)
 	-- `fillAxis`, not `axis`: `axis` is Excel's chart-axis class, and inside a
 	-- tell block the dictionary term shadows the parameter, so `axis is "right"`
 	-- was silently always false and every sideways fill took the vertical
@@ -143,38 +175,103 @@ on inheritFormat(c, fillAxis, fillMode)
 			else
 				if edge < 3 then return "skip-edge"
 			end if
-			set prev1 to (get offset c row offset dr column offset dc)
-			if ((string value of prev1) as text) is "" then return "skip-blank"
+			-- Find the run: the first non-empty cell within reach.
+			set steps to 0
+			repeat with k from 1 to lookBack
+				if (edge - k) < 1 then exit repeat
+				set cand to (get offset c row offset (dr * k) column offset (dc * k))
+				if ((string value of cand) as text) is not "" then
+					set steps to k
+					exit repeat
+				end if
+			end repeat
+			if steps is 0 then return "skip-blank"
+			set prev1 to (get offset c row offset (dr * steps) column offset (dc * steps))
 			if fillMode is not "always" then
-				set prev2 to (get offset c row offset (dr * 2) column offset (dc * 2))
-				if ((string value of prev2) as text) is "" then return "skip-blank"
+				-- Keep walking for the one before it. Once pastes leave gaps
+				-- the run is no longer contiguous, so the cell immediately
+				-- behind prev1 is usually one of those blanks. Comparing the
+				-- two most recent non-empty cells is the same test in a
+				-- gapless column and the right one in a gapped column.
+				set steps2 to 0
+				repeat with k from (steps + 1) to (steps + lookBack)
+					if (edge - k) < 1 then exit repeat
+					set cand to (get offset c row offset (dr * k) column offset (dc * k))
+					if ((string value of cand) as text) is not "" then
+						set steps2 to k
+						exit repeat
+					end if
+				end repeat
+				if steps2 is 0 then return "skip-lonely"
+				set prev2 to (get offset c row offset (dr * steps2) column offset (dc * steps2))
 				if my fmtKey(prev1) is not my fmtKey(prev2) then return "skip-mixed"
 			end if
-			-- The destination must contain the source and be contiguous. Built
-			-- with `get resize` rather than by pasting addresses into a range
-			-- string: an Excel set to R1C1 reference style hands back "R3C6",
-			-- and a range built from that text is not portable. Nesting the
-			-- address lookups inside the parameter also made autofill fail
-			-- silently, which is how this was found.
-			if fillAxis is "right" then
-				set dest to (get resize prev1 column size 2)
+			if steps is 1 then
+				-- Adjacent: autofill copies everything, including borders and
+				-- theme colours that a property-by-property copy would miss.
+				-- The destination must contain the source and be contiguous.
+				-- Built with `get resize` rather than by pasting addresses into
+				-- a range string: an Excel set to R1C1 reference style hands
+				-- back "R3C6", and a range built from that text is not
+				-- portable. Nesting the address lookups inside the parameter
+				-- also made autofill fail silently, which is how this was
+				-- found.
+				if fillAxis is "right" then
+					set dest to (get resize prev1 column size 2)
+				else
+					set dest to (get resize prev1 row size 2)
+				end if
+				autofill prev1 destination dest type fill formats
+				return "copied"
 			else
-				set dest to (get resize prev1 row size 2)
+				my copyFormat(prev1, c)
+				return "copied-gap"
 			end if
-			autofill prev1 destination dest type fill formats
-			return "copied"
 		on error number n
 			return "failed:" & (n as text)
 		end try
 	end tell
 end inheritFormat
 
+-- Leave blank cells between one paste and the next, without putting a gap
+-- in front of the first thing written to an empty sheet. The test is simply
+-- whether the cell before the target holds anything: after a paste the
+-- cursor sits directly under what it just wrote, so the next press finds it
+-- and steps down. A cursor parked somewhere untouched finds nothing and
+-- writes where it stands.
+on applyGap(c, fillAxis, gapCount)
+	tell application "Microsoft Excel"
+		try
+			if fillAxis is "right" then
+				set dr to 0
+				set dc to -1
+				set edge to first column index of c
+			else
+				set dr to -1
+				set dc to 0
+				set edge to first row index of c
+			end if
+			if edge < 2 then return c
+			set prev to (get offset c row offset dr column offset dc)
+			if ((string value of prev) as text) is "" then return c
+			if fillAxis is "right" then
+				return (get offset c row offset 0 column offset gapCount)
+			else
+				return (get offset c row offset gapCount column offset 0)
+			end if
+		on error
+			return c
+		end try
+	end tell
+end applyGap
+
 on run argv
 	set advanceDir to item 1 of argv
 	set forceFlag to (item 2 of argv is "1")
 	set singleFlag to (item 3 of argv is "1")
 	set inheritMode to item 4 of argv
-	set vals to rest of (rest of (rest of (rest of argv)))
+	set gapCount to (item 5 of argv) as integer
+	set vals to rest of (rest of (rest of (rest of (rest of argv))))
 	set valCount to count of vals
 	if valCount is 0 then return "ERR" & linefeed & "no-cells"
 	tell application "Microsoft Excel"
@@ -193,6 +290,14 @@ on run argv
 		on error
 			return "ERR" & linefeed & "not-a-sheet" & linefeed & "" & linefeed & wbName
 		end try
+		-- The gap moves the target, so it has to happen before the overwrite
+		-- check and before the address that gets reported back.
+		if gapCount > 0 then
+			set firstCell to my applyGap(firstCell, advanceDir, gapCount)
+			try
+				activate object firstCell
+			end try
+		end if
 		set firstAddr to get address firstCell row absolute false column absolute false
 		if not forceFlag then
 			set existing to ""
@@ -205,12 +310,13 @@ on run argv
 		end if
 		set written to 0
 		set fmtStatus to "off"
+		set lookBack to gapCount + 1
 		repeat with i from 1 to valCount
 			set c to active cell
 			-- Formats first, then the value: a column formatted as text should
 			-- receive the text as text, which is only true in that order.
 			if inheritMode is not "off" then
-				set thisStatus to my inheritFormat(c, advanceDir, inheritMode)
+				set thisStatus to my inheritFormat(c, advanceDir, inheritMode, lookBack)
 				if i is 1 then set fmtStatus to thisStatus
 			end if
 			set value2 of c to (item i of vals)
@@ -378,11 +484,17 @@ def do_insert(body: dict) -> dict:
     inherit = body.get("inheritFormat")
     if inherit not in ("smart", "always", "off"):
         inherit = "smart"
+    try:
+        gap = int(body.get("gap", 0))
+    except (TypeError, ValueError):
+        gap = 0
+    gap = max(0, min(gap, MAX_GAP))
     args = [
         advance,
         "1" if body.get("force") else "0",
         "1" if body.get("singleWorkbookOnly") else "0",
         inherit,
+        str(gap),
         *cells,
     ]
 

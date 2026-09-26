@@ -71,6 +71,11 @@
   }
 
   const bool = (key, fallback) => setting(key, fallback) !== false;
+  const settingNumber = (key, fallback) => {
+    const raw = setting(key, fallback);
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+  };
   const choice = (key, map, fallback) => {
     const v = setting(key, null);
     return v != null && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : map[fallback];
@@ -463,6 +468,7 @@
     return api.flowPost(BRIDGE_APP, '/insert', {
       cells: cells,
       advance: choice('advance', ADVANCE, 'Down one row'),
+      gap: settingNumber('gapRows', 1),
       inheritFormat: choice('inheritFormat', INHERIT, 'Match the cells around it'),
       force: !!force,
       singleWorkbookOnly: setting('singleWorkbookOnly', false) === true,
@@ -671,6 +677,18 @@
         description:
           'Where the active cell ends up, so the next keystroke lands in the next cell instead ' +
           'of over the last one.'
+      },
+      {
+        key: 'gapRows',
+        label: 'Blank rows left between pastes',
+        type: 'number',
+        default: 1,
+        description:
+          'Everything sent by one press goes on consecutive rows with nothing between it. This is ' +
+          'the gap left in front of the next press, so separate pastes stay visually separate. ' +
+          'Nothing is added in front of the first paste into an empty area, and a cursor you have ' +
+          'parked somewhere untouched is written to where it stands. Set it to 0 for no gap. When ' +
+          'the cursor advances right instead of down, this is blank columns.'
       },
       {
         key: 'inheritFormat',
