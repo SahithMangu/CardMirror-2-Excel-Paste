@@ -3,6 +3,11 @@
 
   const PLUGIN_ID = 'excel-paste';
   const BRIDGE_APP = 'excel-bridge';
+  // The plugin updates through CardMirror; the helper does not. A helper left
+  // behind by an earlier install silently ignores anything it predates, so a
+  // new setting appears to do nothing at all. Check, and say so once.
+  const MIN_HELPER = '1.1.2';
+  let staleHelperReported = false;
 
   // The kinds CardMirror's extractSelection hands back, in document order:
   // heading containers, then the two things that hang off a card.
@@ -318,6 +323,32 @@
 
   // ------------------------------------------------------- what to send
 
+  function olderThan(have, want) {
+    const a = String(have || '0').split('.').map((n) => parseInt(n, 10) || 0);
+    const b = String(want).split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const x = a[i] || 0;
+      const y = b[i] || 0;
+      if (x !== y) return x < y;
+    }
+    return false;
+  }
+
+  function checkHelperVersion(version) {
+    if (staleHelperReported || !olderThan(version, MIN_HELPER)) return;
+    staleHelperReported = true;
+    noticeDialog(
+      'The Excel helper is out of date',
+      'The plugin updated but the helper did not, so anything newer than it is quietly ignored. ' +
+        'Yours reports ' +
+        (version || 'no version at all') +
+        ', and this needs ' +
+        MIN_HELPER +
+        ' or later.\n\nRun this once in Terminal, then try again:',
+      'curl -fsSL https://github.com/SahithMangu/CardMirror-2-Excel-Paste/releases/latest/download/excel_bridge.py -o /tmp/excel_bridge.py && python3 /tmp/excel_bridge.py --install-agent'
+    );
+  }
+
   function normalise(text) {
     return String(text == null ? '' : text)
       .replace(/\s+/g, ' ')
@@ -517,8 +548,11 @@
       if (!body.ok) {
         if (body.error === 'not-permitted') showPermission();
         else toast(explain(body.error, body));
+        checkHelperVersion(body.version);
         return;
       }
+
+      checkHelperVersion(body.version);
 
       // The format copy is best-effort by design — a failure still wrote the
       // text, so it must not interrupt. It should not vanish either.

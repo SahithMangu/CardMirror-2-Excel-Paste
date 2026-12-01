@@ -37,7 +37,7 @@ from pathlib import Path
 
 APP_ID = "excel-bridge"
 APP_NAME = "Excel Bridge"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.2"
 BRIDGE_SCHEMA = 1
 TOKEN_HEADER = "X-Bridge-Token"
 AGENT_LABEL = "com.excelbridge.helper"
@@ -519,6 +519,7 @@ def do_insert(body: dict) -> dict:
             written = len(cells)
         out = {
             "ok": True,
+            "version": APP_VERSION,
             "written": written,
             "cell": field(lines, 2),
             "format": field(lines, 3),
@@ -593,6 +594,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, payload)
         elif route == "/insert":
             result = do_insert(body)
+            result.setdefault("version", APP_VERSION)
             if not result.get("ok"):
                 log(f"insert failed: {result.get('error')}")
             self.send_json(200, result)

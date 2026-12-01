@@ -428,6 +428,33 @@ the guard on, such text is marked as text on the way in; the cell shows exactly 
 no stray apostrophe. Turn it off if you actually want to send formulas, in which case `=1+1` arrives
 as a live formula.
 
+## Keeping the helper up to date
+
+**The plugin and the helper update separately, and this will catch you out once.** CardMirror's
+Check for updates button updates the plugin only. It knows nothing about the helper, which lives
+outside CardMirror entirely.
+
+An old helper does not break. It answers every request it understands and quietly ignores the parts
+it does not, so a setting added in a later version appears to do nothing at all, with no error. That
+is a miserable thing to debug, which is why the plugin now checks: if it finds a helper older than
+it needs, it says so once and gives you the command.
+
+To update the helper, download the current one and install it over the top:
+
+```bash
+curl -fsSL https://github.com/SahithMangu/CardMirror-2-Excel-Paste/releases/latest/download/excel_bridge.py -o /tmp/excel_bridge.py && python3 /tmp/excel_bridge.py --install-agent
+```
+
+That replaces the installed copy and restarts it. Your settings and the macOS permission are
+untouched. The helper itself never reaches the network, so it cannot fetch this for you; the
+download is `curl` in your own shell, which is the only thing here that talks to the internet.
+
+To see what you have:
+
+```bash
+python3 ~/Library/Application\ Support/excel-bridge/excel_bridge.py --version
+```
+
 ## Turning it on and off
 
 The helper is a background program, and you should be able to tell it to go away. Every command
